@@ -217,6 +217,9 @@ textarea.input{width:100%;resize:vertical;line-height:1.6;font-size:16px}
 .guide-head small{font-weight:400;color:var(--fg-2);font-size:13px}
 .guide-field label{font-size:13px;color:var(--fg-2);display:block;margin-bottom:4px}
 .guide-field textarea{min-height:64px;font-size:15px}
+.ed-voice{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.ed-voice .btn.on{color:var(--need);border-color:var(--need)}
+#ed-ai{align-self:flex-start}
 .ask-card{background:var(--card);border-radius:12px;padding:12px 14px;font-size:14px;display:flex;justify-content:space-between;gap:10px;align-items:center;border:1px solid var(--line);text-align:left;width:100%}
 .ask-card:hover{border-color:var(--accent)}
 .ask-card span.add{color:var(--link);font-size:13px;white-space:nowrap}
@@ -456,6 +459,11 @@ function hasBatchim(w){ const s = String(w).trim(); const c = s.charCodeAt(s.len
   if (c >= 0xAC00 && c <= 0xD7A3) return (c - 0xAC00) % 28 !== 0;
   if (/[0-9]$/.test(s)) return /[013678]$/.test(s);
   return /[lmnr]$/i.test(s); }
+/* Claude capabilities: AI classification (sample) and voice input (dictation); null when the viewer can't run them */
+const capP = n => (window.claude && typeof window.claude.use === 'function') ? window.claude.use(n).catch(() => null) : Promise.resolve(null);
+let aiSample = null, dictation = null;
+capP('sample').then(x => { aiSample = x; });
+capP('dictation').then(x => { dictation = x; });
 const STAR = 'M12 2.6l2.85 6.05 6.6.8-4.88 4.55 1.28 6.55L12 17.3l-5.85 3.25 1.28-6.55L2.55 9.45l6.6-.8z';
 const TYPES = ['공모전','프로젝트','수업','동아리','대외활동','봉사','인턴','아르바이트','개인 경험','기타'];
 const GUIDES = [
@@ -673,7 +681,8 @@ function openModal(html, cls = '', locked = false){
   document.body.style.overflow = 'hidden';
   return layer;
 }
-function closeModal(){ $('#modal-root').innerHTML = ''; document.body.style.overflow = ''; }
+let onModalClose = null;
+function closeModal(){ if (onModalClose) { const f = onModalClose; onModalClose = null; f(); } $('#modal-root').innerHTML = ''; document.body.style.overflow = ''; }
 function ask(msg, ok = '확인', danger = false){
   return new Promise(res => {
     const root = $('#confirm-root');
@@ -1362,6 +1371,7 @@ function openEditor(id, preset = {}){
           <label>유형<select class="input select" id="ed-type">${TYPES.map(t => `<option ${t === ed.type ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
         </div>
         <textarea class="input" id="ed-body" placeholder="기억나는 대로 자유롭게 적어 보세요. 정해진 양식은 없어요." aria-label="경험 내용">${esc(ed.body)}</textarea>
+        <div class="ed-voice" id="ed-voice" hidden><button class="btn btn-quiet btn-sm" id="ed-mic">🎙 말로 기록하기</button><span class="field-hint" id="ed-partial"></span></div>
         <div class="guide-box">
           <div class="guide-head"><span>가이드 질문</span><small>필요한 것만 골라 답해도 돼요</small></div>
           <div class="chips" id="ed-guide-chips">${GUIDES.map(g => `<button class="chip ${openGuides.has(g.k) ? 'on' : ''}" data-g="${g.k}">${g.label}</button>`).join('')}</div>
@@ -1384,7 +1394,7 @@ function openEditor(id, preset = {}){
           <div class="field"><span class="field-label">태그</span><div class="chips" id="ed-tags"></div>
             <div class="tag-input"><input class="input" id="ed-tag-in" placeholder="직접 추가 후 Enter" aria-label="태그 직접 추가"><button class="btn btn-quiet btn-sm" id="ed-tag-add">추가</button></div>
           </div>
-          <div class="field"><span class="field-label">추천 태그</span><div class="chips" id="ed-sugg"></div><span class="field-hint">내용에서 찾은 키워드예요. 고르는 건 당신이에요.</span></div>
+          <div class="field"><span class="field-label">추천 태그</span><button class="btn btn-quiet btn-sm" id="ed-ai" hidden>✦ AI로 분류하기</button><div class="chips" id="ed-sugg"></div><span class="field-hint" id="ed-sugg-hint">내용에서 찾은 키워드예요. 고르는 건 당신이에요.</span></div>
         </div>
         <div class="side-card"><div class="field"><span class="field-label">연결된 전공 분야</span><div class="chips" id="ed-cats"></div><span class="field-hint" id="ed-cats-hint"></span></div></div>
       </aside>
@@ -1406,8 +1416,9 @@ function openEditor(id, preset = {}){
     $$('[data-rm]', layer).forEach(b => b.onclick = () => { ed.tags = ed.tags.filter(t => t !== b.dataset.rm); drawTags(); drawSugg(); drawCats(); });
   };
   const addTag = t => { t = t.trim().replace(/^#/, ''); if (!t || ed.tags.some(x => norm(x) === norm(t))) return; const ex = allTags().find(x => norm(x.name) === norm(t)); ed.tags.push(ex ? ex.name : t); drawTags(); drawSugg(); drawCats(); };
+  let aiTags = null; const aiCats = new Set();
   const drawSugg = () => {
-    const s = extractTags(textAll()).filter(t => !ed.tags.some(x => norm(x) === norm(t))).slice(0, 8);
+    const s = (aiTags || extractTags(textAll())).filter(t => !ed.tags.some(x => norm(x) === norm(t))).slice(0, 8);
     $('#ed-sugg', layer).innerHTML = s.length ? s.map(t => `<button class="chip ghost" data-add="${esc(t)}">+ ${esc(t)}</button>`).join('') : '<span class="field-hint">내용을 쓰면 여기에 추천 태그가 나타나요.</span>';
     $$('[data-add]', layer).forEach(b => b.onclick = () => addTag(b.dataset.add));
   };
@@ -1415,7 +1426,7 @@ function openEditor(id, preset = {}){
   const drawCats = () => {
     const auto = uniq(ed.tags.flatMap(catsForTag));
     const on = id => (auto.includes(id) || ed.catAdd.includes(id)) && !ed.catRemove.includes(id);
-    $('#ed-cats', layer).innerHTML = state.categories.map(c => `<button class="chip ${on(c.id) ? 'on' : ''}" data-c="${c.id}">${esc(c.name)}${auto.includes(c.id) ? ' <small>자동</small>' : ''}</button>`).join('');
+    $('#ed-cats', layer).innerHTML = state.categories.map(c => `<button class="chip ${on(c.id) ? 'on' : ''}" data-c="${c.id}">${esc(c.name)}${aiCats.has(c.id) ? ' <small>AI</small>' : auto.includes(c.id) ? ' <small>자동</small>' : ''}</button>`).join('');
     $('#ed-cats-hint', layer).innerHTML = state.categories.length ? '태그를 보고 자동으로 연결해요. 눌러서 직접 켜고 끌 수 있어요.' : '‘내 정보’에서 전공을 설정하면 경험이 분야와 자동으로 이어져요.';
     $$('[data-c]', layer).forEach(b => b.onclick = () => {
       const id = b.dataset.c, isAuto = auto.includes(id);
@@ -1448,6 +1459,65 @@ function openEditor(id, preset = {}){
   };
   $('#ed-title', layer).oninput = suggestSoon;
   $('#ed-body', layer).oninput = suggestSoon;
+
+  // AI classification: Claude reads the record and picks tags + major fields; the keyword dictionary stays as the fallback
+  const aiBtn = $('#ed-ai', layer);
+  aiBtn.hidden = !aiSample;
+  aiBtn.onclick = async () => {
+    const body = { title: $('#ed-title', layer).value.trim(), type: $('#ed-type', layer).value, body: $('#ed-body', layer).value.trim(), guide: ed.guide };
+    if (textAll().trim().length < 10) { toast('AI가 읽을 수 있게 내용을 조금 더 적어 주세요.'); return; }
+    aiBtn.disabled = true; aiBtn.textContent = 'AI가 읽는 중…';
+    const prompt = `너는 대학생의 경험 기록을 분류하는 도우미야. 아래 경험을 읽고 JSON 하나만 답해.
+형식: {"tags": ["태그", ...], "categories": ["분야 id", ...]}
+- tags: 이 경험에서 실제로 드러난 역량·주제 3~6개. 짧은 한국어 명사구(예: 데이터 분석, 리더십, 고객 이해). 기존 태그 중 뜻이 같은 게 있으면 그 이름을 그대로 써.
+- categories: 아래 전공 분야 중 이 경험과 실제로 관련 있는 것의 id만. 억지로 붙이지 말고, 없으면 빈 배열.
+기존 태그: ${JSON.stringify(allTags().map(t => t.name))}
+전공 분야: ${JSON.stringify(state.categories.map(c => ({ id: c.id, name: c.name, major: c.group })))}
+경험: ${JSON.stringify(body)}`;
+    try {
+      const r = await aiSample.json(prompt, { modelTier: 'quick' });
+      const known = new Map(allTags().map(t => [norm(t.name), t.name]));
+      const tags = (Array.isArray(r?.tags) ? r.tags : []).filter(t => typeof t === 'string').map(t => t.trim().replace(/^#/, '')).filter(t => t && t.length <= 20);
+      aiTags = uniq(tags.map(t => known.get(norm(t)) || t)).slice(0, 8);
+      aiCats.clear();
+      for (const id of (Array.isArray(r?.categories) ? r.categories : [])) if (catById(id)) {
+        aiCats.add(id); ed.catRemove = ed.catRemove.filter(x => x !== id); if (!ed.catAdd.includes(id)) ed.catAdd.push(id);
+      }
+      $('#ed-sugg-hint', layer).textContent = 'AI가 내용을 읽고 고른 태그예요. 고르는 건 당신이에요.';
+      drawSugg(); drawCats();
+    } catch (e) {
+      if (e?.code === 'not_granted') aiBtn.hidden = true;
+      toast(e?.code === 'rate_limited' ? 'AI 요청이 많아요. 잠시 뒤에 다시 눌러 주세요.' : 'AI가 응답하지 않아 키워드 추천을 보여 드려요.');
+    }
+    aiBtn.disabled = false; aiBtn.textContent = '✦ AI로 다시 분류하기';
+  };
+
+  // voice memo: dictated phrases are appended to the body
+  const voice = $('#ed-voice', layer), mic = $('#ed-mic', layer), partial = $('#ed-partial', layer);
+  voice.hidden = !dictation;
+  if (dictation) {
+    let busy = false;
+    const offs = [
+      dictation.onPartial(({ text }) => { partial.textContent = text; }),
+      dictation.onFinal(({ text }) => {
+        const ta = $('#ed-body', layer); const sep = ta.value && !/\s$/.test(ta.value) ? ' ' : '';
+        ta.value += sep + text.trim(); partial.textContent = ''; suggestSoon();
+      }),
+      dictation.onState(({ state: st, reason }) => {
+        busy = st !== 'idle';
+        mic.textContent = st === 'idle' ? '🎙 말로 기록하기' : st === 'listening' ? '■ 그만 듣기' : '… 준비 중';
+        mic.classList.toggle('on', st === 'listening');
+        if (st === 'idle') partial.textContent = '';
+        if (reason === 'unavailable' || reason === 'not_granted') voice.hidden = true;
+        else if (reason === 'rate_limited' || reason === 'upstream_error') toast('음성 인식이 잠시 멈췄어요. 다시 눌러 주세요.');
+      }),
+    ];
+    mic.onclick = () => {
+      if (busy) { dictation.stop().catch(() => {}); return; }
+      dictation.start({ language: 'ko' }).catch(e => { if (e?.code === 'not_granted' || e?.code === 'unavailable') voice.hidden = true; });
+    };
+    onModalClose = () => { if (busy) dictation.stop().catch(() => {}); offs.forEach(f => f()); };
+  }
   $('#ed-tag-in', layer).onkeydown = e => { if ((e.key === 'Enter' || e.key === ',') && !e.isComposing) { e.preventDefault(); addTag(e.target.value); e.target.value = ''; } };
   $('#ed-tag-add', layer).onclick = () => { const i = $('#ed-tag-in', layer); addTag(i.value); i.value = ''; i.focus(); };
   bindStars($('#ed-imp', layer), v => ed.importance = v);
@@ -1779,7 +1849,7 @@ function renderSummary(){
 }
 
 /* ================= ME / SETTINGS ================= */
-const downloadsP = (window.claude && typeof window.claude.use === 'function') ? window.claude.use('downloads').catch(() => null) : Promise.resolve(null);
+const downloadsP = capP('downloads');
 function renderMe(){
   const el = $('#view-me'), p = state.profile;
   const tags = allTags().sort((a, b) => a.name.localeCompare(b.name, 'ko'));
