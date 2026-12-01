@@ -468,27 +468,36 @@ capP('dictation').then(x => { dictation = x || webSpeech(); });
 function webSpeech(){
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) return null;
-  let rec = null; const hs = { p: [], f: [], s: [] };
+  let rec = null, wanted = false; const hs = { p: [], f: [], s: [] };
   const emit = (k, v) => hs[k].forEach(h => h(v));
-  const on = k => h => { hs[k].push(h); if (k === 's') h({ state: rec ? 'listening' : 'idle' }); return () => { hs[k] = hs[k].filter(x => x !== h); }; };
+  const on = k => h => { hs[k].push(h); if (k === 's') h({ state: wanted ? 'listening' : 'idle' }); return () => { hs[k] = hs[k].filter(x => x !== h); }; };
+  // Chrome ends a session after a few silent seconds; start a new one until the viewer presses stop
+  const begin = () => {
+    let reason = 'stopped';
+    rec = new SR(); rec.lang = 'ko-KR'; rec.continuous = true; rec.interimResults = true;
+    rec.onresult = e => {
+      let interim = '';
+      for (let i = e.resultIndex; i < e.results.length; i++) { const r = e.results[i]; if (r.isFinal) emit('f', { text: r[0].transcript }); else interim += r[0].transcript; }
+      emit('p', { text: interim });
+    };
+    rec.onerror = e => { reason = e.error === 'not-allowed' || e.error === 'service-not-allowed' ? 'not_granted' : e.error === 'no-speech' || e.error === 'aborted' ? 'stopped' : 'upstream_error'; };
+    rec.onend = () => {
+      rec = null;
+      if (wanted && reason === 'stopped') { try { begin(); return; } catch {} }
+      wanted = false; emit('s', { state: 'idle', reason });
+    };
+    rec.start();
+  };
   return {
     onPartial: on('p'), onFinal: on('f'), onState: on('s'),
     start(){
-      if (rec) return Promise.resolve();
-      let reason = 'stopped';
-      rec = new SR(); rec.lang = 'ko-KR'; rec.continuous = true; rec.interimResults = true;
-      rec.onresult = e => {
-        let interim = '';
-        for (let i = e.resultIndex; i < e.results.length; i++) { const r = e.results[i]; if (r.isFinal) emit('f', { text: r[0].transcript }); else interim += r[0].transcript; }
-        emit('p', { text: interim });
-      };
-      rec.onerror = e => { reason = e.error === 'not-allowed' || e.error === 'service-not-allowed' ? 'not_granted' : e.error === 'no-speech' || e.error === 'aborted' ? 'stopped' : 'upstream_error'; };
-      rec.onend = () => { rec = null; emit('s', { state: 'idle', reason }); };
-      try { rec.start(); } catch { rec = null; return Promise.reject({ code: 'unavailable' }); }
+      if (wanted) return Promise.resolve();
+      wanted = true;
+      try { begin(); } catch { wanted = false; rec = null; return Promise.reject({ code: 'unavailable' }); }
       emit('s', { state: 'listening' });
       return Promise.resolve();
     },
-    stop(){ if (rec) rec.stop(); return Promise.resolve(); },
+    stop(){ wanted = false; if (rec) rec.stop(); return Promise.resolve(); },
   };
 }
 /* AI for classification: the viewer's own OpenRouter key first (kept only in this browser), else Claude inside claude.ai */
@@ -1419,7 +1428,13 @@ function openEditor(id, preset = {}){
           <label>유형<select class="input select" id="ed-type">${TYPES.map(t => `<option ${t === ed.type ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
         </div>
         <textarea class="input" id="ed-body" placeholder="기억나는 대로 자유롭게 적어 보세요. 정해진 양식은 없어요." aria-label="경험 내용">${esc(ed.body)}</textarea>
-        <div class="ed-voice" id="ed-voice" hidden><button class="btn btn-quiet btn-sm" id="ed-mic">🎙 말로 기록하기</button><span class="field-hint" id="ed-partial"></span></div>
+        <div class="ed-voice" id="ed-voice" hidden><button class="btn btn-quiet btn-sm" id="ed-mic">🎙 말로 기록하기</button><button class="btn btn-quiet btn-sm" id="ed-fix" hidden>✦ AI로 문장 다듬기</button><span class="field-hint" id="ed-partial"></span></div>
+        <div class="guide-box" id="ed-fix-box" hidden>
+          <div class="guide-head"><span>AI가 다듬은 문장</span><small>뜻은 그대로, 띄어쓰기와 잘못 들린 말만 고쳤어요</small></div>
+          <p id="ed-fix-text" style="font-size:15px;line-height:1.6;white-space:pre-wrap"></p>
+          <p class="field-hint" id="ed-fix-orig" style="white-space:pre-wrap"></p>
+          <div style="display:flex;gap:8px"><button class="btn btn-primary btn-sm" id="ed-fix-ok">적용</button><button class="btn btn-quiet btn-sm" id="ed-fix-no">그대로 두기</button></div>
+        </div>
         <div class="guide-box">
           <div class="guide-head"><span>가이드 질문</span><small>필요한 것만 골라 답해도 돼요</small></div>
           <div class="chips" id="ed-guide-chips">${GUIDES.map(g => `<button class="chip ${openGuides.has(g.k) ? 'on' : ''}" data-g="${g.k}">${g.label}</button>`).join('')}</div>
@@ -1542,28 +1557,57 @@ function openEditor(id, preset = {}){
 
   // voice memo: dictated phrases are appended to the body
   const voice = $('#ed-voice', layer), mic = $('#ed-mic', layer), partial = $('#ed-partial', layer);
+  const fixBtn = $('#ed-fix', layer), fixBox = $('#ed-fix-box', layer);
   voice.hidden = !dictation;
   if (dictation) {
-    let busy = false;
+    let busy = false, spoken = '', fixed = '';
     const offs = [
       dictation.onPartial(({ text }) => { partial.textContent = text; }),
       dictation.onFinal(({ text }) => {
         const ta = $('#ed-body', layer); const sep = ta.value && !/\s$/.test(ta.value) ? ' ' : '';
-        ta.value += sep + text.trim(); partial.textContent = ''; suggestSoon();
+        const add = sep + text.trim(); ta.value += add; spoken += add; partial.textContent = ''; suggestSoon();
       }),
       dictation.onState(({ state: st, reason }) => {
         busy = st !== 'idle';
         mic.textContent = st === 'idle' ? '🎙 말로 기록하기' : st === 'listening' ? '■ 그만 듣기' : '… 준비 중';
         mic.classList.toggle('on', st === 'listening');
-        if (st === 'idle') partial.textContent = '';
+        if (st === 'idle') { partial.textContent = ''; fixBtn.hidden = !(spoken.trim() && aiReady()); }
         if (reason === 'unavailable' || reason === 'not_granted') voice.hidden = true;
         else if (reason === 'rate_limited' || reason === 'upstream_error') toast('음성 인식이 잠시 멈췄어요. 다시 눌러 주세요.');
       }),
     ];
     mic.onclick = () => {
       if (busy) { dictation.stop().catch(() => {}); return; }
+      spoken = ''; fixBtn.hidden = true; fixBox.hidden = true;
       dictation.start({ language: 'ko' }).catch(e => { if (e?.code === 'not_granted' || e?.code === 'unavailable') voice.hidden = true; });
     };
+    // AI cleanup of what was just dictated: shown side by side, applied only on 적용
+    fixBtn.onclick = async () => {
+      fixBtn.disabled = true; fixBtn.textContent = 'AI가 다듬는 중…';
+      const prompt = `아래는 음성 인식이 받아적은 한국어 글이야. 대학생이 자기 경험을 말로 기록했어. 경험 제목은 ${JSON.stringify($('#ed-title', layer).value.trim())}이야.
+- 띄어쓰기, 문장부호, 소리가 비슷해서 잘못 적힌 단어만 고쳐.
+- 뜻·말투·내용은 바꾸지 말고, 없는 내용을 더하지 마. 확실하지 않으면 원래 말을 그대로 둬.
+JSON 하나만 답해: {"text": "고친 글"}
+받아적은 글: ${JSON.stringify(spoken.trim())}`;
+      try {
+        const r = await askAI(prompt);
+        if (typeof r?.text !== 'string' || !r.text.trim()) throw { code: 'invalid_json' };
+        fixed = r.text.trim();
+        $('#ed-fix-text', layer).textContent = fixed;
+        $('#ed-fix-orig', layer).textContent = '원래 받아적은 글: ' + spoken.trim();
+        fixBox.hidden = false;
+      } catch (e) {
+        toast({ rate_limited: 'AI 요청이 많아요. 잠시 뒤에 다시 눌러 주세요.', bad_key: 'OpenRouter API 키가 맞지 않아요. 내 정보 → AI 연결에서 확인해 주세요.', network: 'AI에 연결하지 못했어요. 인터넷 연결을 확인해 주세요.' }[e?.code] || 'AI가 응답하지 않았어요. 잠시 뒤에 다시 눌러 주세요.');
+      }
+      fixBtn.disabled = false; fixBtn.textContent = '✦ AI로 문장 다듬기';
+    };
+    $('#ed-fix-ok', layer).onclick = () => {
+      const ta = $('#ed-body', layer), at = ta.value.lastIndexOf(spoken.trim());
+      if (at < 0) { toast('받아적은 글이 본문에서 바뀌어 적용하지 못했어요.'); return; }
+      ta.value = ta.value.slice(0, at) + fixed + ta.value.slice(at + spoken.trim().length);
+      spoken = ' ' + fixed; fixBox.hidden = true; fixBtn.hidden = true; suggestSoon();
+    };
+    $('#ed-fix-no', layer).onclick = () => { fixBox.hidden = true; };
     onModalClose = () => { if (busy) dictation.stop().catch(() => {}); offs.forEach(f => f()); };
   }
   $('#ed-tag-in', layer).onkeydown = e => { if ((e.key === 'Enter' || e.key === ',') && !e.isComposing) { e.preventDefault(); addTag(e.target.value); e.target.value = ''; } };
