@@ -220,6 +220,15 @@ textarea.input{width:100%;resize:vertical;line-height:1.6;font-size:16px}
 .ed-voice{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .ed-voice .btn.on{color:var(--need);border-color:var(--need)}
 #ed-ai{align-self:flex-start}
+.wa-text{font-size:15px;line-height:1.9;white-space:pre-wrap}
+.wa-mark{font:inherit;color:inherit;border:0;padding:0 3px;border-radius:4px;background:var(--grow-bg);box-shadow:inset 0 -2px 0 var(--grow)}
+.wa-mark s{text-decoration-color:var(--need)}
+.wa-mark ins{text-decoration:none;color:var(--grow);font-weight:600}
+.wa-mark ins::before{content:' → ';font-weight:400}
+.wa-mark.on{background:var(--ok-bg);box-shadow:inset 0 -2px 0 var(--ok)}
+.wa-mark.on s,.wa-mark.on ins::before{display:none}
+.wa-mark.on ins{color:var(--ok)}
+.wa-mark[aria-pressed="true"]{outline:2px solid var(--accent);outline-offset:1px}
 .ask-card{background:var(--card);border-radius:12px;padding:12px 14px;font-size:14px;display:flex;justify-content:space-between;gap:10px;align-items:center;border:1px solid var(--line);text-align:left;width:100%}
 .ask-card:hover{border-color:var(--accent)}
 .ask-card span.add{color:var(--link);font-size:13px;white-space:nowrap}
@@ -503,6 +512,27 @@ function webSpeech(){
 /* AI for classification: the viewer's own OpenRouter key first (kept only in this browser), else Claude inside claude.ai */
 const orKey = () => recall('orKey') || '';
 const orModel = () => recall('orModel') || 'openrouter/free';
+// keep only marks whose quote really is in the text (exact, then case-insensitive), not overlapping, and not a spacing/punctuation-only change
+const bareWords = s => s.replace(/[\s.,!?·…~'"“”‘’()\-]/g, '');
+function locateQuote(text, quote, taken){
+  for (const ci of [false, true]) {
+    const T = ci ? text.toLowerCase() : text, Q = ci ? quote.toLowerCase() : quote;
+    for (let i = T.indexOf(Q); i >= 0; i = T.indexOf(Q, i + 1)) { const j = i + Q.length; if (!taken.some(([a, b]) => i < b && a < j)) return [i, j]; }
+  }
+  return null;
+}
+function checkMarks(data, text){
+  const taken = [], out = [];
+  for (const m of Array.isArray(data?.marks) ? data.marks : []) {
+    if (out.length >= 8) break;
+    const q = typeof m?.quote === 'string' ? m.quote.trim() : '', sg = typeof m?.suggestion === 'string' ? m.suggestion.trim() : '';
+    if (!q || !sg || q.length > 40 || sg.length > 40 || bareWords(q) === bareWords(sg)) continue;
+    const span = locateQuote(text, q, taken); if (!span) continue;
+    taken.push(span);
+    out.push({ start: span[0], end: span[1], suggestion: sg, reason: typeof m.reason === 'string' ? m.reason.trim().slice(0, 200) : '', accept: false });
+  }
+  return out.sort((a, b) => a.start - b.start);
+}
 const aiReady = () => !!orKey() || !!aiSample;
 async function askAI(prompt){
   if (orKey()) {
@@ -1428,12 +1458,12 @@ function openEditor(id, preset = {}){
           <label>유형<select class="input select" id="ed-type">${TYPES.map(t => `<option ${t === ed.type ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
         </div>
         <textarea class="input" id="ed-body" placeholder="기억나는 대로 자유롭게 적어 보세요. 정해진 양식은 없어요." aria-label="경험 내용">${esc(ed.body)}</textarea>
-        <div class="ed-voice" id="ed-voice" hidden><button class="btn btn-quiet btn-sm" id="ed-mic">🎙 말로 기록하기</button><button class="btn btn-quiet btn-sm" id="ed-fix" hidden>✦ AI로 문장 다듬기</button><span class="field-hint" id="ed-partial"></span></div>
+        <div class="ed-voice" id="ed-voice" hidden><button class="btn btn-quiet btn-sm" id="ed-mic">🎙 말로 기록하기</button><button class="btn btn-quiet btn-sm" id="ed-fix" hidden>✦ AI로 받아쓰기 확인</button><span class="field-hint" id="ed-partial"></span></div>
         <div class="guide-box" id="ed-fix-box" hidden>
-          <div class="guide-head"><span>AI가 다듬은 문장</span><small>뜻은 그대로, 띄어쓰기와 잘못 들린 말만 고쳤어요</small></div>
-          <p id="ed-fix-text" style="font-size:15px;line-height:1.6;white-space:pre-wrap"></p>
-          <p class="field-hint" id="ed-fix-orig" style="white-space:pre-wrap"></p>
-          <div style="display:flex;gap:8px"><button class="btn btn-primary btn-sm" id="ed-fix-ok">적용</button><button class="btn btn-quiet btn-sm" id="ed-fix-no">그대로 두기</button></div>
+          <div class="guide-head"><span>잘못 들린 것 같은 말</span><small>AI는 표시만 해요. 바꿀지는 당신이 골라요</small></div>
+          <p id="ed-fix-text" class="wa-text"></p>
+          <div id="ed-fix-detail" class="field-hint" aria-live="polite"></div>
+          <div style="display:flex;gap:8px"><button class="btn btn-primary btn-sm" id="ed-fix-ok" disabled>고른 것 적용</button><button class="btn btn-quiet btn-sm" id="ed-fix-no">닫기</button></div>
         </div>
         <div class="guide-box">
           <div class="guide-head"><span>가이드 질문</span><small>필요한 것만 골라 답해도 돼요</small></div>
@@ -1560,7 +1590,7 @@ function openEditor(id, preset = {}){
   const fixBtn = $('#ed-fix', layer), fixBox = $('#ed-fix-box', layer);
   voice.hidden = !dictation;
   if (dictation) {
-    let busy = false, spoken = '', fixed = '';
+    let busy = false, spoken = '';
     const offs = [
       dictation.onPartial(({ text }) => { partial.textContent = text; }),
       dictation.onFinal(({ text }) => {
@@ -1581,31 +1611,67 @@ function openEditor(id, preset = {}){
       spoken = ''; fixBtn.hidden = true; fixBox.hidden = true;
       dictation.start({ language: 'ko' }).catch(e => { if (e?.code === 'not_granted' || e?.code === 'unavailable') voice.hidden = true; });
     };
-    // AI cleanup of what was just dictated: shown side by side, applied only on 적용
+    // AI check of what was just dictated (Writing Analyzer style): AI only points at exact words it thinks were misheard,
+    // the page drops any quote not found in the text, and the viewer picks each change; nothing is rewritten
+    let heard = '', marks = [];
+    const okBtn = $('#ed-fix-ok', layer), detail = $('#ed-fix-detail', layer);
+    const drawMarks = sel => {
+      const p = $('#ed-fix-text', layer); p.textContent = '';
+      let at = 0;
+      marks.forEach((m, i) => {
+        p.append(heard.slice(at, m.start));
+        const b = document.createElement('button');
+        b.className = 'wa-mark' + (m.accept ? ' on' : ''); b.setAttribute('aria-pressed', String(i === sel));
+        b.setAttribute('aria-label', `‘${heard.slice(m.start, m.end)}’ → ‘${m.suggestion}’${m.accept ? ' (바꾸기로 고름)' : ''}`);
+        const o = document.createElement('s'), n = document.createElement('ins');
+        o.textContent = heard.slice(m.start, m.end); n.textContent = m.suggestion;
+        b.append(o, n); b.onclick = () => drawMarks(i);
+        p.append(b); at = m.end;
+      });
+      p.append(heard.slice(at));
+      detail.textContent = '';
+      if (sel == null) detail.textContent = `잘못 들린 것 같은 말 ${marks.length}개를 찾았어요. 표시를 눌러 바꿀지 골라 주세요.`;
+      else {
+        const m = marks[sel], t = document.createElement('div'), row = document.createElement('div');
+        t.textContent = m.reason || `‘${m.suggestion}’을(를) 말한 것 같아요.`;
+        row.style.cssText = 'display:flex;gap:8px;margin-top:6px';
+        const yes = document.createElement('button'), no = document.createElement('button');
+        yes.className = 'btn btn-secondary btn-sm'; yes.textContent = `‘${m.suggestion}’로 바꾸기`;
+        no.className = 'btn btn-quiet btn-sm'; no.textContent = '그대로 두기';
+        yes.onclick = () => { m.accept = true; drawMarks(); };
+        no.onclick = () => { m.accept = false; drawMarks(); };
+        row.append(yes, no); detail.append(t, row);
+      }
+      okBtn.disabled = !marks.some(m => m.accept);
+    };
     fixBtn.onclick = async () => {
-      fixBtn.disabled = true; fixBtn.textContent = 'AI가 다듬는 중…';
+      heard = spoken.trim();
+      fixBtn.disabled = true; fixBtn.textContent = 'AI가 확인하는 중…';
       const prompt = `아래는 음성 인식이 받아적은 한국어 글이야. 대학생이 자기 경험을 말로 기록했어. 경험 제목은 ${JSON.stringify($('#ed-title', layer).value.trim())}이야.
-- 띄어쓰기, 문장부호, 소리가 비슷해서 잘못 적힌 단어만 고쳐.
-- 뜻·말투·내용은 바꾸지 말고, 없는 내용을 더하지 마. 확실하지 않으면 원래 말을 그대로 둬.
-JSON 하나만 답해: {"text": "고친 글"}
-받아적은 글: ${JSON.stringify(spoken.trim())}`;
+소리가 비슷해서 잘못 받아적힌 것 같은 단어만 찾아 줘.
+- "quote": 받아적은 글에서 글자 하나 바꾸지 말고 그대로 복사한 짧은 부분(한두 단어).
+- "suggestion": 원래 말했을 것 같은 말. "reason": 왜 그렇게 보는지 한 문장.
+- 띄어쓰기와 문장부호는 짚지 마. 글을 고쳐 쓰지 마. 내용이나 표현이 마음에 안 드는 건 짚지 마.
+- 확실하지 않으면 짚지 마. 찾은 게 없으면 빈 목록. 최대 8개. quote끼리 겹치지 않게.
+JSON 하나만 답해: {"marks":[{"quote":"...","suggestion":"...","reason":"..."}]}
+받아적은 글: ${JSON.stringify(heard)}`;
       try {
-        const r = await askAI(prompt);
-        if (typeof r?.text !== 'string' || !r.text.trim()) throw { code: 'invalid_json' };
-        fixed = r.text.trim();
-        $('#ed-fix-text', layer).textContent = fixed;
-        $('#ed-fix-orig', layer).textContent = '원래 받아적은 글: ' + spoken.trim();
-        fixBox.hidden = false;
+        marks = checkMarks(await askAI(prompt), heard);
+        if (marks.length) { fixBox.hidden = false; drawMarks(); }
+        else { fixBox.hidden = true; toast('잘못 들린 것 같은 말을 찾지 못했어요.'); }
       } catch (e) {
         toast({ rate_limited: 'AI 요청이 많아요. 잠시 뒤에 다시 눌러 주세요.', bad_key: 'OpenRouter API 키가 맞지 않아요. 내 정보 → AI 연결에서 확인해 주세요.', network: 'AI에 연결하지 못했어요. 인터넷 연결을 확인해 주세요.' }[e?.code] || 'AI가 응답하지 않았어요. 잠시 뒤에 다시 눌러 주세요.');
       }
-      fixBtn.disabled = false; fixBtn.textContent = '✦ AI로 문장 다듬기';
+      fixBtn.disabled = false; fixBtn.textContent = '✦ AI로 받아쓰기 확인';
     };
-    $('#ed-fix-ok', layer).onclick = () => {
-      const ta = $('#ed-body', layer), at = ta.value.lastIndexOf(spoken.trim());
+    okBtn.onclick = () => {
+      const ta = $('#ed-body', layer), at = ta.value.lastIndexOf(heard);
       if (at < 0) { toast('받아적은 글이 본문에서 바뀌어 적용하지 못했어요.'); return; }
-      ta.value = ta.value.slice(0, at) + fixed + ta.value.slice(at + spoken.trim().length);
-      spoken = ' ' + fixed; fixBox.hidden = true; fixBtn.hidden = true; suggestSoon();
+      let out = heard;
+      for (const m of [...marks].reverse()) if (m.accept) out = out.slice(0, m.start) + m.suggestion + out.slice(m.end);
+      ta.value = ta.value.slice(0, at) + out + ta.value.slice(at + heard.length);
+      toast(`${marks.filter(m => m.accept).length}곳을 바꿨어요.`);
+      spoken = ' ' + out; fixBox.hidden = true; fixBtn.hidden = true; suggestSoon();
     };
     $('#ed-fix-no', layer).onclick = () => { fixBox.hidden = true; };
     onModalClose = () => { if (busy) dictation.stop().catch(() => {}); offs.forEach(f => f()); };
