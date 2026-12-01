@@ -463,7 +463,34 @@ function hasBatchim(w){ const s = String(w).trim(); const c = s.charCodeAt(s.len
 const capP = n => (window.claude && typeof window.claude.use === 'function') ? window.claude.use(n).catch(() => null) : Promise.resolve(null);
 let aiSample = null, dictation = null;
 capP('sample').then(x => { aiSample = x; });
-capP('dictation').then(x => { dictation = x; });
+capP('dictation').then(x => { dictation = x || webSpeech(); });
+// outside claude.ai (e.g. the HTML file opened directly) use the browser's own speech recognition, same shape as `dictation`
+function webSpeech(){
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) return null;
+  let rec = null; const hs = { p: [], f: [], s: [] };
+  const emit = (k, v) => hs[k].forEach(h => h(v));
+  const on = k => h => { hs[k].push(h); if (k === 's') h({ state: rec ? 'listening' : 'idle' }); return () => { hs[k] = hs[k].filter(x => x !== h); }; };
+  return {
+    onPartial: on('p'), onFinal: on('f'), onState: on('s'),
+    start(){
+      if (rec) return Promise.resolve();
+      let reason = 'stopped';
+      rec = new SR(); rec.lang = 'ko-KR'; rec.continuous = true; rec.interimResults = true;
+      rec.onresult = e => {
+        let interim = '';
+        for (let i = e.resultIndex; i < e.results.length; i++) { const r = e.results[i]; if (r.isFinal) emit('f', { text: r[0].transcript }); else interim += r[0].transcript; }
+        emit('p', { text: interim });
+      };
+      rec.onerror = e => { reason = e.error === 'not-allowed' || e.error === 'service-not-allowed' ? 'not_granted' : e.error === 'no-speech' || e.error === 'aborted' ? 'stopped' : 'upstream_error'; };
+      rec.onend = () => { rec = null; emit('s', { state: 'idle', reason }); };
+      try { rec.start(); } catch { rec = null; return Promise.reject({ code: 'unavailable' }); }
+      emit('s', { state: 'listening' });
+      return Promise.resolve();
+    },
+    stop(){ if (rec) rec.stop(); return Promise.resolve(); },
+  };
+}
 /* AI for classification: the viewer's own OpenRouter key first (kept only in this browser), else Claude inside claude.ai */
 const orKey = () => recall('orKey') || '';
 const orModel = () => recall('orModel') || 'openrouter/free';
