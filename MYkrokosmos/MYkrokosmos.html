@@ -464,6 +464,27 @@ const capP = n => (window.claude && typeof window.claude.use === 'function') ? w
 let aiSample = null, dictation = null;
 capP('sample').then(x => { aiSample = x; });
 capP('dictation').then(x => { dictation = x; });
+/* AI for classification: the viewer's own OpenRouter key first (kept only in this browser), else Claude inside claude.ai */
+const orKey = () => recall('orKey') || '';
+const orModel = () => recall('orModel') || 'openrouter/free';
+const aiReady = () => !!orKey() || !!aiSample;
+async function askAI(prompt){
+  if (orKey()) {
+    let r;
+    try {
+      r = await fetch('https://openrouter.ai/api/v1/chat/completions', { method: 'POST',
+        headers: { 'Authorization': 'Bearer ' + orKey(), 'Content-Type': 'application/json', 'X-Title': 'MYkrokosmos' },
+        body: JSON.stringify({ model: orModel(), messages: [{ role: 'user', content: prompt }] }) });
+    } catch (e) { if (aiSample) return aiSample.json(prompt, { modelTier: 'quick' }); throw { code: 'network' }; }
+    if (!r.ok) throw { code: r.status === 401 ? 'bad_key' : r.status === 429 ? 'rate_limited' : r.status === 404 || r.status === 400 ? 'bad_model' : 'upstream' };
+    const txt = (await r.json())?.choices?.[0]?.message?.content || '';
+    const m = txt.match(/\{[\s\S]*\}/);
+    if (!m) throw { code: 'invalid_json' };
+    return JSON.parse(m[0]);
+  }
+  if (aiSample) return aiSample.json(prompt, { modelTier: 'quick' });
+  throw { code: 'no_ai' };
+}
 const STAR = 'M12 2.6l2.85 6.05 6.6.8-4.88 4.55 1.28 6.55L12 17.3l-5.85 3.25 1.28-6.55L2.55 9.45l6.6-.8z';
 const TYPES = ['공모전','프로젝트','수업','동아리','대외활동','봉사','인턴','아르바이트','개인 경험','기타'];
 const GUIDES = [
@@ -1462,7 +1483,7 @@ function openEditor(id, preset = {}){
 
   // AI classification: Claude reads the record and picks tags + major fields; the keyword dictionary stays as the fallback
   const aiBtn = $('#ed-ai', layer);
-  aiBtn.hidden = !aiSample;
+  aiBtn.hidden = !aiReady();
   aiBtn.onclick = async () => {
     const body = { title: $('#ed-title', layer).value.trim(), type: $('#ed-type', layer).value, body: $('#ed-body', layer).value.trim(), guide: ed.guide };
     if (textAll().trim().length < 10) { toast('AI가 읽을 수 있게 내용을 조금 더 적어 주세요.'); return; }
@@ -1475,7 +1496,7 @@ function openEditor(id, preset = {}){
 전공 분야: ${JSON.stringify(state.categories.map(c => ({ id: c.id, name: c.name, major: c.group })))}
 경험: ${JSON.stringify(body)}`;
     try {
-      const r = await aiSample.json(prompt, { modelTier: 'quick' });
+      const r = await askAI(prompt);
       const known = new Map(allTags().map(t => [norm(t.name), t.name]));
       const tags = (Array.isArray(r?.tags) ? r.tags : []).filter(t => typeof t === 'string').map(t => t.trim().replace(/^#/, '')).filter(t => t && t.length <= 20);
       aiTags = uniq(tags.map(t => known.get(norm(t)) || t)).slice(0, 8);
@@ -1487,7 +1508,7 @@ function openEditor(id, preset = {}){
       drawSugg(); drawCats();
     } catch (e) {
       if (e?.code === 'not_granted') aiBtn.hidden = true;
-      toast(e?.code === 'rate_limited' ? 'AI 요청이 많아요. 잠시 뒤에 다시 눌러 주세요.' : 'AI가 응답하지 않아 키워드 추천을 보여 드려요.');
+      toast({ rate_limited: 'AI 요청이 많아요. 잠시 뒤에 다시 눌러 주세요.', bad_key: 'OpenRouter API 키가 맞지 않아요. 내 정보 → AI 연결에서 확인해 주세요.', bad_model: '모델 이름을 찾지 못했어요. 내 정보 → AI 연결에서 확인해 주세요.', network: 'OpenRouter에 연결하지 못했어요. 인터넷 연결을 확인해 주세요.' }[e?.code] || 'AI가 응답하지 않아 키워드 추천을 보여 드려요.');
     }
     aiBtn.disabled = false; aiBtn.textContent = '✦ AI로 다시 분류하기';
   };
@@ -1878,6 +1899,15 @@ function renderMe(){
     ${tags.length && state.categories.length ? `<div class="tile"><h2>태그와 분야 연결</h2><p class="sub">자동으로 연결된 결과예요. 눌러서 직접 바꿀 수 있어요.</p>
       <div class="map-wrap" style="margin-top:12px"><table class="map-table"><tbody>${tags.map(t => { const on = catsForTag(t.name); const ov = Array.isArray(state.tagCats[t.name]);
         return `<tr><td>${esc(t.name)}</td><td><div class="chips">${state.categories.map(c => `<button class="chip ${on.includes(c.id) ? 'on' : ''}" data-map-tag="${esc(t.name)}" data-map-cat="${c.id}">${esc(c.name)}</button>`).join('')}${ov ? `<button class="link" data-map-auto="${esc(t.name)}" style="font-size:13px">자동으로 되돌리기</button>` : ''}</div></td></tr>`; }).join('')}</tbody></table></div></div>` : ''}
+    <div class="tile" style="display:flex;flex-direction:column;gap:12px"><h2>AI 연결</h2>
+      <p class="sub">OpenRouter API 키를 넣으면 기록 화면의 ‘AI로 분류하기’가 이 키로 동작해요. 키는 이 브라우저에만 저장되고 어디에도 올라가지 않아요.</p>
+      <div class="set-row">
+        <label>OpenRouter API 키<input class="input" id="me-or-key" type="password" autocomplete="off" placeholder="sk-or-..." value="${esc(orKey())}"></label>
+        <label>모델<input class="input" id="me-or-model" placeholder="openrouter/free" value="${esc(recall('orModel') || '')}"></label>
+        <button class="btn btn-primary btn-sm" id="me-or-save">저장</button>
+      </div>
+      <span class="field-hint">${orKey() ? '키가 저장되어 있어요.' : '키가 없으면 claude.ai 안에서는 Claude가, 밖에서는 키워드 사전이 대신 추천해요.'} 모델을 비워 두면 무료 모델(openrouter/free)을 써요. 키는 openrouter.ai/keys에서 만들 수 있어요.</span>
+    </div>
     <div class="grid-2">
       <div class="tile" style="display:flex;flex-direction:column;gap:12px"><h2>백업</h2>
         <p class="sub">기록은 이 브라우저에만 저장돼요. 다른 기기로 옮기거나 혹시 모를 상황에 대비해 파일로 내보내 두세요.</p>
@@ -1892,6 +1922,11 @@ function renderMe(){
   $('#me-save').onclick = () => {
     const name = $('#me-name').value.trim(), m1 = $('#me-m1').value.trim(), m2 = $('#me-m2').value.trim();
     if (commit(() => applyProfile(name, m1, m2))) { toast('저장했어요.'); renderMe(); }
+  };
+  $('#me-or-save').onclick = () => {
+    const k = $('#me-or-key').value.trim(), m = $('#me-or-model').value.trim();
+    try { k ? localStorage.setItem('byeoljari.ui.orKey', k) : localStorage.removeItem('byeoljari.ui.orKey'); m ? localStorage.setItem('byeoljari.ui.orModel', m) : localStorage.removeItem('byeoljari.ui.orModel'); } catch {}
+    toast(k ? 'AI 연결을 저장했어요.' : 'API 키를 지웠어요.'); renderMe();
   };
   $('#me-add-cat').onclick = () => { if (commit(() => state.categories.push({ id: uid(), name: '새 분야', group: '직접 추가', keywords: [] }))) { renderMe(); const ins = $$('[data-cname]'); ins[ins.length - 1]?.select(); } };
   $$('[data-cat]').forEach(row => {
