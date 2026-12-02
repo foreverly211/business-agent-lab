@@ -1,0 +1,84 @@
+"""Checks 목표 → 공고와 비교하기 with a scripted fake AI (no key, no network to OpenRouter).
+usage: python qa/goal_check.py [screenshot.png]"""
+import json, pathlib, sys
+from playwright.sync_api import sync_playwright
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+APP = 'file://' + str(ROOT / 'MYkrokosmos' / 'MYkrokosmos.html')
+def exp(id, title, tags, body):
+    return dict(id=id, date='2026-05-01', type='프로젝트', title=title, importance=4, growth=4, tags=tags, body=body, guide={}, attachments=[], catAdd=[], catRemove=[], createdAt='2026-05-01')
+STATE = dict(version=1, tutorialDone=True, profile=dict(name='테스터', majors=[]), categories=[], tagCats={}, goal=dict(name='분석가', areas=[]), virtuals=[],
+    experiences=[exp('e1', '물류 공모전', ['시각화', '물류'], '배송 병목을 대시보드로 보여 줬다.'), exp('e2', '학회 실습', ['Python'], '데이터베이스에서 쿼리로 자료를 뽑았다.'), exp('e3', '밴드 공연', ['도전'], '베이스를 쳤다.')])
+POSTING = '[자격요건]\n- SQL 활용이 가능하신 분\n- 데이터 시각화 경험\n[우대사항]\n- AWS 등 클라우드 경험이 있으신 분'
+REQS = {'requirements': [
+    {'name': 'SQL', 'quote': 'SQL 활용이 가능하신 분', 'kind': 'must'},
+    {'name': '데이터 시각화', 'quote': '데이터 시각화 경험', 'kind': 'must'},
+    {'name': '클라우드', 'quote': 'AWS 등 클라우드 경험', 'kind': 'nice'},
+    {'name': '영어 회화', 'quote': '영어로 회의가 가능한 분', 'kind': 'must'}]}   # not in the posting
+def search(*qs): return {'tool': [{'requirement': i, 'query': q} for i, q in qs]}
+def res(i, st, ids, why='이유예요.'): return {'requirement': i, 'status': st, 'experiences': ids, 'reason': why}
+GOOD = [REQS, search((0, 'SQL'), (1, '시각화'), (2, '클라우드')),
+    # gives up on 0 and 2 after one search, and cites an id the search never returned
+    {'results': [res(0, 'need', []), res(1, 'ok', ['e1', 'made-up', 'e3'], '<img src=x onerror=window.pwned=1>'), res(2, 'need', [])]},
+    search((0, '데이터베이스 쿼리'), (2, 'AWS')),
+    {'results': [res(0, 'grow', ['e2']), res(2, 'need', [])]}]
+CLAUDE = """window.claude={use:async n=>{ if(n!=='sample') return null;
+  const f=async()=>({text:''});
+  f.json=async(p,o)=>{ if(!o.tools) return REQS;
+    const out=await o.tools[0].execute({searches:[0,1,2].flatMap(i=>[{requirement:i,query:'대시보드'},{requirement:i,query:'쿼리'}])});
+    window.toolOut=out; return {results:[{requirement:0,status:'grow',experiences:['e2'],reason:'r'},{requirement:1,status:'ok',experiences:['e1'],reason:'r'},{requirement:2,status:'need',experiences:[],reason:'r'}]}; };
+  return f; }};"""
+
+def run(b, script, key=True, status=200, init='', after=None):
+    """Opens the goal view, pastes the posting, presses the button; returns (page, requests, page errors)."""
+    pg = b.new_page(viewport={'width': 1200, 'height': 1000}, locale='ko-KR'); sent, errs, left = [], [], list(script)
+    pg.on('pageerror', lambda e: errs.append(str(e)))
+    def handle(route):
+        sent.append(json.loads(route.request.post_data)); cors = {'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*'}
+        if status != 200: return route.fulfill(status=status, body='{}', headers=cors)
+        a = left.pop(0)
+        msg = {'role': 'assistant', 'content': None, 'tool_calls': [{'id': f'c{len(sent)}', 'type': 'function', 'function': {'name': 'search_experiences', 'arguments': json.dumps({'searches': a['tool']})}}]} if 'tool' in a else {'role': 'assistant', 'content': json.dumps(a, ensure_ascii=False)}
+        route.fulfill(status=200, content_type='application/json', headers=cors, body=json.dumps({'choices': [{'message': msg}]}))
+    pg.route('https://openrouter.ai/**', handle)
+    pg.add_init_script(init + f"if(!localStorage.getItem('byeoljari.v1'))localStorage.setItem('byeoljari.v1',{json.dumps(json.dumps(STATE))});" + ("localStorage.setItem('byeoljari.ui.orKey','sk-or-test');" if key else ''))
+    pg.goto(APP); pg.wait_for_timeout(800)
+    pg.click('[data-go=goal]'); pg.fill('#gc-text', POSTING)
+    pg.fill('#goal-area-in', '통계'); pg.click('#goal-area-add')          # re-renders the view
+    assert pg.input_value('#gc-text') == POSTING, 'draft lost on re-render'
+    pg.click('#gc-run')
+    if after: after(pg)
+    pg.wait_for_function("!document.querySelector('#gc-run')?.disabled", timeout=8000); pg.wait_for_timeout(200)
+    return pg, sent, errs
+
+def rows(pg): return [r.split('\n') for r in pg.locator('#goal-check .gap-row').all_inner_texts()]
+
+with sync_playwright() as p:
+    b = p.chromium.launch()
+    pg, sent, errs = run(b, GOOD)
+    r = rows(pg); st = {x[1].split(' ')[0]: x[0] for x in r}
+    assert len(r) == 3 and '영어 회화' not in str(r), r                     # quote not in the posting is dropped
+    assert st == {'SQL': '쌓는 중', '데이터': '충분해요', '클라우드': '필요해요'}, st
+    assert '학회 실습' in str(r[0]) and '물류 공모전' in str(r[1]) and '밴드' not in str(r), r
+    assert len(sent) == 5 and sent[2]['messages'][-1]['role'] == 'tool', 'tool result was not returned to the model'
+    assert 'SQL' in sent[3]['messages'][0]['content'] and '이미 쓴 검색어' in sent[3]['messages'][0]['content']
+    assert '밴드' not in json.dumps(sent, ensure_ascii=False), 'a record no search found was sent to the AI'
+    assert not pg.evaluate('window.pwned') and not errs, errs
+    if len(sys.argv) > 1: pg.locator('#goal-check details').evaluate('d => d.open = true'); pg.locator('#goal-check').screenshot(path=sys.argv[1])
+    pg.locator('[data-gc-virt="클라우드"]').click()
+    assert '관측 예정 별 있음' in str(rows(pg)[2])
+    pg.reload(); pg.wait_for_timeout(800); pg.click('[data-go=goal]'); assert len(rows(pg)) == 3, 'result not saved'
+    pg.locator('#goal-check [data-open-exp]').first.click(); assert pg.locator('.sheet .detail').count(); pg.close()
+    print('ok  search, forced second search, checked evidence, save, reload')
+
+    pg, sent, errs = run(b, [REQS] + [{'results': [res(i, 'ok', ['e1']) for i in range(3)]}] * 2)
+    assert not rows(pg) and '검색하지 못했어요' in pg.inner_text('#toasts') and not errs; pg.close()
+    print('ok  a model that never searches gives no verdict')
+
+    pg, sent, errs = run(b, [], status=429)
+    assert 'AI 요청이 많아요' in pg.inner_text('#toasts') and pg.input_value('#gc-text') == POSTING and not errs; pg.close()
+    print('ok  rate limit keeps the pasted posting')
+
+    pg, sent, errs = run(b, [], key=False, init=CLAUDE.replace('REQS', json.dumps(REQS, ensure_ascii=False)))
+    assert [x[0] for x in rows(pg)] == ['쌓는 중', '충분해요', '필요해요'] and not sent and not errs, rows(pg); pg.close()
+    print('ok  Claude path uses the same tool')
+    b.close()
