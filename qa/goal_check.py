@@ -31,10 +31,13 @@ CLAUDE = """window.claude={use:async n=>{ if(n!=='sample') return null;
 
 def run(b, script, key=True, status=200, init='', after=None):
     """Opens the goal view, pastes the posting, presses the button; returns (page, requests, page errors)."""
-    pg = b.new_page(viewport={'width': 1200, 'height': 1000}, locale='ko-KR'); sent, errs, left = [], [], list(script)
+    pg = b.new_page(viewport={'width': 1200, 'height': 1000}, locale='ko-KR'); sent, errs, left, syn = [], [], list(script), []
     pg.on('pageerror', lambda e: errs.append(str(e)))
     def handle(route):
-        sent.append(json.loads(route.request.post_data)); cors = {'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*'}
+        body = json.loads(route.request.post_data); cors = {'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*'}
+        if '같은 뜻의 말' in body['messages'][0]['content']:   # adding a goal area asks for same-meaning words; not part of the posting check
+            syn.append(body); return route.fulfill(status=200, content_type='application/json', headers=cors, body=json.dumps({'choices': [{'message': {'role': 'assistant', 'content': '{"words":["회귀분석","t검정"]}'}}]}))
+        sent.append(body)
         if status != 200: return route.fulfill(status=status, body='{}', headers=cors)
         a = left.pop(0)
         msg = {'role': 'assistant', 'content': None, 'tool_calls': [{'id': f'c{len(sent)}', 'type': 'function', 'function': {'name': 'search_experiences', 'arguments': json.dumps({'searches': a['tool']})}}]} if 'tool' in a else {'role': 'assistant', 'content': json.dumps(a, ensure_ascii=False)}
@@ -81,4 +84,19 @@ with sync_playwright() as p:
     pg, sent, errs = run(b, [], key=False, init=CLAUDE.replace('REQS', json.dumps(REQS, ensure_ascii=False)))
     assert [x[0] for x in rows(pg)] == ['쌓는 중', '충분해요', '필요해요'] and not sent and not errs, rows(pg); pg.close()
     print('ok  Claude path uses the same tool')
+
+    # goal areas: AI drafts same-meaning words once, the viewer edits them, matching stays word-based
+    pg, sent, errs = run(b, GOOD)
+    area = lambda name: next(t for t in pg.locator('#goal-results .gap-row').all_inner_texts() if name in t)
+    assert '회귀분석' in area('통계') and 't검정' in area('통계'), area('통계')
+    pg.fill('#goal-area-in', 'DB'); pg.click('#goal-area-add'); pg.wait_for_timeout(300)
+    assert '학회 실습' not in area('DB')                                     # neither 'DB' nor the AI words are in any record
+    pg.fill('[data-syn-add="DB"]', '쿼리'); pg.press('[data-syn-add="DB"]', 'Enter')
+    assert '학회 실습' in area('DB'), area('DB')                              # found through the body text '쿼리로'
+    pg.click('[data-syn-rm="쿼리"][data-syn-area="DB"]')
+    assert '학회 실습' not in area('DB') and not errs; pg.close()
+    pg = b.new_page(); pg.add_init_script(f"localStorage.setItem('byeoljari.v1',{json.dumps(json.dumps(STATE))});"); pg.goto(APP); pg.wait_for_timeout(800)
+    pg.click('[data-go=goal]'); pg.fill('#goal-area-in', 'MySQL'); pg.click('#goal-area-add')
+    assert '학회 실습' in pg.inner_text('#goal-results'); pg.close()            # no AI: the keyword dictionary links MySQL to 쿼리
+    print('ok  goal areas match same-meaning words')
     b.close()
