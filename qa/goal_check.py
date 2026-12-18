@@ -142,7 +142,7 @@ with sync_playwright() as p:
     pg = b.new_page(viewport={'width': 1200, 'height': 1000}, locale='ko-KR'); errs = []; pg.on('pageerror', lambda e: errs.append(str(e))); asked = []
     def summ(route):
         asked.append(json.loads(route.request.post_data)['messages'][0]['content'])
-        out = {'sentences': [{'text': '물류와 시각화가 이어져요.', 'exps': ['e1']}, {'text': '지어낸 문장이에요.', 'exps': ['made-up']},
+        out = {'sentences': [{'text': '물류(e1)와 시각화(e1, e2)가 id: e2 이어져요.', 'exps': ['e1']}, {'text': '지어낸 문장이에요.', 'exps': ['made-up']},
                              {'text': '<img src=x onerror=window.pwned=1>', 'exps': ['e2']}, {'text': '근거 없는 문장', 'exps': []}]}
         route.fulfill(status=200, content_type='application/json', headers={'Access-Control-Allow-Origin': '*'}, body=json.dumps({'choices': [{'message': {'content': json.dumps(out, ensure_ascii=False)}}]}))
     pg.route('https://openrouter.ai/**', summ)

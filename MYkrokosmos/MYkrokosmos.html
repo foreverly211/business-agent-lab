@@ -1979,6 +1979,15 @@ function searchExps(query){
   };
   return state.experiences.map(e => ({ e, n: hit(e) })).filter(x => x.n).sort((a, b) => b.n - a.n || (a.e.date < b.e.date ? 1 : -1)).slice(0, 5).map(x => x.e);
 }
+// models sometimes write a record's id into the sentence ("공모전(x6)"); the record is already shown as a link, so drop the id
+function stripIds(text){
+  let t = String(text || '');
+  for (const e of state.experiences) {
+    const id = e.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    t = t.replace(new RegExp(`\\s?[(\\[]\\s*(?:id\\s*[:=]?\\s*)?${id}\\s*[)\\]]|(?:\\bid\\s*[:=]\\s*)?(?<![A-Za-z0-9_-])${id}(?![A-Za-z0-9_-])`, 'g'), '');
+  }
+  return t.replace(/\s?\(\s*[,·\s]*\)/g, '').replace(/\s{2,}/g, ' ').replace(/\s+([,.!?)])/g, '$1').trim();
+}
 // the part of a record's text around the first searched word, so the model reads the relevant sentence for fewer tokens
 function snippet(e, query){
   const text = [e.body, ...Object.values(e.guide || {})].join(' ').replace(/\s+/g, ' ').trim(), low = text.toLowerCase();
@@ -2063,7 +2072,7 @@ ${note}
     const ids = evidence(i);
     const status = ids.length ? (verdict[i].status === 'ok' ? 'ok' : 'grow') : queries[i].size >= 2 ? 'need' : 'unknown';
     // the model's sentence is shown only when it fits the checked verdict
-    const reason = status !== 'unknown' && typeof verdict[i]?.reason === 'string' && (ids.length || verdict[i].status === 'need') ? verdict[i].reason.trim().slice(0, 200) : '';
+    const reason = status !== 'unknown' && typeof verdict[i]?.reason === 'string' && (ids.length || verdict[i].status === 'need') ? stripIds(verdict[i].reason).slice(0, 200) : '';
     // every record this requirement's searches returned, with the word that found it, for the viewer to check
     const hits = [...near[i]].filter(([id]) => expById(id)).sort(([a], [b]) => ids.includes(b) - ids.includes(a)).slice(0, 6).map(([id, q]) => ({ id, q }));
     return { ...r, status, exps: ids, reason, near: hits.map(h => h.id), hits };
@@ -2081,7 +2090,7 @@ async function suggestNext(items){
 JSON 하나만, 설명 없이 답해: {"ideas":[{"requirement":번호,"idea":"...","from":"id","why":"..."}]}
 역량: ${JSON.stringify(gaps.map(({ r, i }) => ({ requirement: i, name: r.name, quote: r.quote, records: uniq([...r.exps, ...r.near]).slice(0, 3).map(recs) })))}`);
   for (const v of Array.isArray(d?.ideas) ? d.ideas : []) {
-    const r = items[Number(v?.requirement)], idea = typeof v?.idea === 'string' ? v.idea.trim() : '', why = typeof v?.why === 'string' ? v.why.trim().slice(0, 160) : '';
+    const r = items[Number(v?.requirement)], idea = typeof v?.idea === 'string' ? stripIds(v.idea) : '', why = typeof v?.why === 'string' ? stripIds(v.why).slice(0, 160) : '';
     if (!r || !gaps.some(x => x.r === r) || idea.length < 2 || idea.length > 40 || (r.ideas ||= []).length >= 2 || r.ideas.some(x => norm(x.idea) === norm(idea))) continue;
     const from = [...r.exps, ...r.near].includes(v.from) ? v.from : '';   // only a record the agent actually found
     r.ideas.push({ idea, why, from });
@@ -2277,7 +2286,7 @@ gaps: ${JSON.stringify(gaps)}
 기록: ${JSON.stringify(recs)}`);
     const ok = new Set(recs.map(r => r.id)), out = [];
     for (const x of Array.isArray(d?.sentences) ? d.sentences : []) {
-      const text = typeof x?.text === 'string' ? x.text.trim().slice(0, 160) : '', ids = uniq((Array.isArray(x?.exps) ? x.exps : []).filter(id => ok.has(id))).slice(0, 3);
+      const text = typeof x?.text === 'string' ? stripIds(x.text).slice(0, 160) : '', ids = uniq((Array.isArray(x?.exps) ? x.exps : []).filter(id => ok.has(id))).slice(0, 3);
       if (text && ids.length) out.push({ text, exps: ids });
       if (out.length >= 5) break;
     }
