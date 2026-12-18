@@ -112,4 +112,21 @@ with sync_playwright() as p:
     pg.click('[data-go=goal]'); pg.fill('#goal-area-in', 'MySQL'); pg.click('#goal-area-add')
     assert '학회 실습' in pg.inner_text('#goal-results'); pg.close()            # no AI: the keyword dictionary links MySQL to 쿼리
     print('ok  goal areas match same-meaning words')
+
+    # summary: the AI comment keeps only sentences that cite real records
+    pg = b.new_page(viewport={'width': 1200, 'height': 1000}, locale='ko-KR'); errs = []; pg.on('pageerror', lambda e: errs.append(str(e))); asked = []
+    def summ(route):
+        asked.append(json.loads(route.request.post_data)['messages'][0]['content'])
+        out = {'sentences': [{'text': '물류와 시각화가 이어져요.', 'exps': ['e1']}, {'text': '지어낸 문장이에요.', 'exps': ['made-up']},
+                             {'text': '<img src=x onerror=window.pwned=1>', 'exps': ['e2']}, {'text': '근거 없는 문장', 'exps': []}]}
+        route.fulfill(status=200, content_type='application/json', headers={'Access-Control-Allow-Origin': '*'}, body=json.dumps({'choices': [{'message': {'content': json.dumps(out, ensure_ascii=False)}}]}))
+    pg.route('https://openrouter.ai/**', summ)
+    pg.add_init_script(f"if(!localStorage.getItem('byeoljari.v1'))localStorage.setItem('byeoljari.v1',{json.dumps(json.dumps(STATE))});localStorage.setItem('byeoljari.ui.orKey','sk-or-test');")
+    pg.goto(APP); pg.wait_for_timeout(800); pg.click('[data-go=summary]'); pg.click('#an-run'); pg.wait_for_selector('#an-run:not([disabled])')
+    t = pg.inner_text('#analysis-card')
+    assert '물류와 시각화가 이어져요.' in t and '물류 공모전' in t and '지어낸 문장' not in t and '근거 없는 문장' not in t, t
+    assert not pg.evaluate('window.pwned') and not errs and '배송 병목' in asked[0], errs
+    pg.reload(); pg.wait_for_timeout(800); pg.click('[data-go=summary]'); assert 'AI 분석' in pg.inner_text('#analysis-card') and len(asked) == 1, 'comment not saved'
+    pg.close()
+    print('ok  summary comment keeps only sentences citing real records')
     b.close()
