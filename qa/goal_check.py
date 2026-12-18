@@ -98,6 +98,16 @@ with sync_playwright() as p:
     assert any(v['label'] == '학회 데이터로 SQL 쿼리 짜 보기' for v in json.loads(pg.evaluate("localStorage.getItem('byeoljari.v1')"))['virtuals']); pg.close()
     print('ok  next experiences cite only records the agent found')
 
+    # the viewer checks which found records really count; the verdict follows the checks and survives a reload
+    pg, sent, errs = run(b, GOOD)
+    pill = lambda name: next(x[0] for x in rows(pg) if x[1].startswith(name))
+    assert '‘데이터베이스 쿼리’로 찾음' in pg.inner_text('#goal-check'), pg.inner_text('#goal-check')
+    pg.click('[data-pick-req="0"][data-pick-exp="e2"]'); assert pill('SQL') == '필요해요' and '내가 확인함' in str(rows(pg)[0])
+    pg.click('[data-pick-req="0"][data-pick-exp="e2"]'); assert pill('SQL') == '쌓는 중'
+    pg.click('[data-pick-req="1"][data-pick-exp="e1"]'); assert pill('데이터') == '필요해요'
+    pg.reload(); pg.wait_for_timeout(800); pg.click('[data-go=goal]'); assert pill('데이터') == '필요해요' and pill('SQL') == '쌓는 중' and not errs; pg.close()
+    print('ok  the viewer confirms which found records count')
+
     # goal areas: AI drafts same-meaning words once, the viewer edits them, matching stays word-based
     pg, sent, errs = run(b, GOOD)
     area = lambda name: next(t for t in pg.locator('#goal-results .gap-row').all_inner_texts() if name in t)
