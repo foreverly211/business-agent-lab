@@ -21,7 +21,11 @@ GOOD = [REQS, search((0, 'SQL'), (1, '시각화'), (2, '클라우드')),
     # gives up on 0 and 2 after one search, and cites an id the search never returned
     {'results': [res(0, 'need', []), res(1, 'ok', ['e1', 'made-up', 'e3'], '<img src=x onerror=window.pwned=1>'), res(2, 'need', [])]},
     search((0, '데이터베이스 쿼리'), (2, 'AWS')),
-    {'results': [res(0, 'grow', ['e2']), res(2, 'need', [])]}]
+    {'results': [res(0, 'grow', ['e2']), res(2, 'need', [])]},
+    # next experiences: one grounded in e2, one citing a record the agent never found, one for a requirement that is already 충분
+    {'ideas': [{'requirement': 0, 'idea': '학회 데이터로 SQL 쿼리 짜 보기', 'from': 'e2', 'why': '이미 다룬 데이터라 시작하기 쉬워요.'},
+               {'requirement': 2, 'idea': 'AWS 프리티어로 대시보드 배포', 'from': 'e3', 'why': '클라우드를 직접 써 봐요.'},
+               {'requirement': 1, 'idea': '시각화 더 하기', 'from': '', 'why': ''}]}]
 CLAUDE = """window.claude={use:async n=>{ if(n!=='sample') return null;
   const f=async()=>({text:''});
   f.json=async(p,o)=>{ if(!o.tools) return REQS;
@@ -62,7 +66,7 @@ with sync_playwright() as p:
     assert len(r) == 3 and '영어 회화' not in str(r), r                     # quote not in the posting is dropped
     assert st == {'SQL': '쌓는 중', '데이터': '충분해요', '클라우드': '필요해요'}, st
     assert '학회 실습' in str(r[0]) and '물류 공모전' in str(r[1]) and '밴드' not in str(r), r
-    assert len(sent) == 5 and sent[2]['messages'][-1]['role'] == 'tool', 'tool result was not returned to the model'
+    assert len(sent) == 6 and '다음에 해 볼' in sent[5]['messages'][0]['content'] and sent[2]['messages'][-1]['role'] == 'tool', 'tool result was not returned to the model'
     assert 'SQL' in sent[3]['messages'][0]['content'] and '이미 쓴 검색어' in sent[3]['messages'][0]['content']
     assert '밴드' not in json.dumps(sent, ensure_ascii=False), 'a record no search found was sent to the AI'
     assert not pg.evaluate('window.pwned') and not errs, errs
@@ -84,6 +88,15 @@ with sync_playwright() as p:
     pg, sent, errs = run(b, [], key=False, init=CLAUDE.replace('REQS', json.dumps(REQS, ensure_ascii=False)))
     assert [x[0] for x in rows(pg)] == ['쌓는 중', '충분해요', '필요해요'] and not sent and not errs, rows(pg); pg.close()
     print('ok  Claude path uses the same tool')
+
+    pg, sent, errs = run(b, GOOD)
+    t = pg.inner_text('#goal-check')
+    assert '학회 데이터로 SQL 쿼리 짜 보기' in t and '학회 실습에서 이어서' in t, t          # grounded in a record the search returned
+    assert 'AWS 프리티어로 대시보드 배포' in t and '밴드 공연에서 이어서' not in t            # e3 was never returned for 클라우드
+    assert '시각화 더 하기' not in t and not errs                                          # no ideas for a 충분 requirement
+    pg.click('#goal-check [data-gc-virt="학회 데이터로 SQL 쿼리 짜 보기"]')
+    assert any(v['label'] == '학회 데이터로 SQL 쿼리 짜 보기' for v in json.loads(pg.evaluate("localStorage.getItem('byeoljari.v1')"))['virtuals']); pg.close()
+    print('ok  next experiences cite only records the agent found')
 
     # goal areas: AI drafts same-meaning words once, the viewer edits them, matching stays word-based
     pg, sent, errs = run(b, GOOD)
