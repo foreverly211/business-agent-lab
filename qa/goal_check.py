@@ -17,7 +17,8 @@ REQS = {'requirements': [
     {'name': '영어 회화', 'quote': '영어로 회의가 가능한 분', 'kind': 'must'}]}   # not in the posting
 def search(*qs): return {'tool': [{'requirement': i, 'query': q} for i, q in qs]}
 def res(i, st, ids, why='이유예요.'): return {'requirement': i, 'status': st, 'experiences': ids, 'reason': why}
-GOOD = [REQS, search((0, 'SQL'), (1, '시각화'), (2, '클라우드')),
+TAGS = {'list_tags': True}
+GOOD = [REQS, TAGS, search((0, 'SQL'), (1, '시각화'), (2, '클라우드')),
     # gives up on 0 and 2 after one search, and cites an id the search never returned
     {'results': [res(0, 'need', []), res(1, 'ok', ['e1', 'made-up', 'e3'], '<img src=x onerror=window.pwned=1>'), res(2, 'need', [])]},
     search((0, '데이터베이스 쿼리'), (2, 'AWS')),
@@ -44,7 +45,8 @@ def run(b, script, key=True, status=200, init='', after=None):
         sent.append(body)
         if status != 200: return route.fulfill(status=status, body='{}', headers=cors)
         a = left.pop(0)
-        msg = {'role': 'assistant', 'content': None, 'tool_calls': [{'id': f'c{len(sent)}', 'type': 'function', 'function': {'name': 'search_experiences', 'arguments': json.dumps({'searches': a['tool']})}}]} if 'tool' in a else {'role': 'assistant', 'content': json.dumps(a, ensure_ascii=False)}
+        call = ('list_tags', {}) if 'list_tags' in a else ('search_experiences', {'searches': a['tool']}) if 'tool' in a else None
+        msg = {'role': 'assistant', 'content': None, 'tool_calls': [{'id': f'c{len(sent)}', 'type': 'function', 'function': {'name': call[0], 'arguments': json.dumps(call[1])}}]} if call else {'role': 'assistant', 'content': json.dumps(a, ensure_ascii=False)}
         route.fulfill(status=200, content_type='application/json', headers=cors, body=json.dumps({'choices': [{'message': msg}]}))
     pg.route('https://openrouter.ai/**', handle)
     pg.add_init_script(init + f"if(!localStorage.getItem('byeoljari.v1'))localStorage.setItem('byeoljari.v1',{json.dumps(json.dumps(STATE))});" + ("localStorage.setItem('byeoljari.ui.orKey','sk-or-test');" if key else ''))
@@ -66,8 +68,12 @@ with sync_playwright() as p:
     assert len(r) == 3 and '영어 회화' not in str(r), r                     # quote not in the posting is dropped
     assert st == {'SQL': '쌓는 중', '데이터': '충분해요', '클라우드': '필요해요'}, st
     assert '학회 실습' in str(r[0]) and '물류 공모전' in str(r[1]) and '밴드' not in str(r), r
-    assert len(sent) == 6 and '다음에 해 볼' in sent[5]['messages'][0]['content'] and sent[2]['messages'][-1]['role'] == 'tool', 'tool result was not returned to the model'
-    assert 'SQL' in sent[3]['messages'][0]['content'] and '이미 쓴 검색어' in sent[3]['messages'][0]['content']
+    assert len(sent) == 7 and '다음에 해 볼' in sent[6]['messages'][0]['content'] and sent[3]['messages'][-1]['role'] == 'tool', 'tool result was not returned to the model'
+    assert [t['function']['name'] for t in sent[1]['tools']] == ['search_experiences', 'list_tags']
+    tags = json.loads(sent[2]['messages'][-1]['content'])['tags']                  # list_tags: names and counts only, no record text
+    assert {'name': '시각화', 'count': 1} in tags and '배송' not in sent[2]['messages'][-1]['content'], tags
+    assert '태그 목록을 봤어요' in pg.text_content('#goal-check details')
+    assert 'SQL' in sent[4]['messages'][0]['content'] and '이미 쓴 검색어' in sent[4]['messages'][0]['content']
     assert '밴드' not in json.dumps(sent, ensure_ascii=False), 'a record no search found was sent to the AI'
     assert not pg.evaluate('window.pwned') and not errs, errs
     if len(sys.argv) > 1: pg.locator('#goal-check details').evaluate('d => d.open = true'); pg.locator('#goal-check').screenshot(path=sys.argv[1])
