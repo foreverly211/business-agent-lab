@@ -1979,6 +1979,14 @@ function searchExps(query){
   };
   return state.experiences.map(e => ({ e, n: hit(e) })).filter(x => x.n).sort((a, b) => b.n - a.n || (a.e.date < b.e.date ? 1 : -1)).slice(0, 5).map(x => x.e);
 }
+// the part of a record's text around the first searched word, so the model reads the relevant sentence for fewer tokens
+function snippet(e, query){
+  const text = [e.body, ...Object.values(e.guide || {})].join(' ').replace(/\s+/g, ' ').trim(), low = text.toLowerCase();
+  const at = Math.min(...String(query || '').toLowerCase().split(/[\s,/·]+/).filter(w => w.length >= 2).map(w => low.indexOf(w)).filter(i => i >= 0));
+  if (!isFinite(at)) return text.slice(0, 120);      // found by tag or title only
+  const from = Math.max(0, at - 40);
+  return (from ? '…' : '') + text.slice(from, at + 80) + (at + 80 < text.length ? '…' : '');
+}
 // keep only requirements whose quote really is in the posting
 function checkRequirements(data, text){
   const out = [], t = norm(text);
@@ -2009,7 +2017,7 @@ async function findEvidence(reqs, step){
         out.push({ requirement: i, query, found: found.map(e => {
           if (seen.has(e.id)) return { id: e.id, title: e.title };
           seen.add(e.id);
-          return { id: e.id, title: e.title, date: e.date, type: e.type, tags: e.tags, text: [e.body, ...Object.values(e.guide || {})].join(' ').slice(0, 300) };
+          return { id: e.id, title: e.title, date: e.date, type: e.type, tags: e.tags, text: snippet(e, query) };
         }) });
       }
       if (!out.length) throw new Error('searches에 올바른 requirement 번호와 query를 넣어야 한다');

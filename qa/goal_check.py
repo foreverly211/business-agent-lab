@@ -114,6 +114,15 @@ with sync_playwright() as p:
     pg.reload(); pg.wait_for_timeout(800); pg.click('[data-go=goal]'); assert pill('데이터') == '필요해요' and pill('SQL') == '쌓는 중' and not errs; pg.close()
     print('ok  the viewer confirms which found records count')
 
+    # the search result carries the text around the searched word, not the start of a long record
+    long = dict(STATE, experiences=STATE['experiences'] + [exp('e9', '긴 일기', [], '가' * 400 + ' 마지막에 쿼리로 데이터를 뽑아 봤다. ' + '나' * 200)])
+    pg, sent, errs = run(b, [REQS, search((0, '쿼리')), {'results': [res(0, 'grow', ['e9'])]}, {'results': []}, {'ideas': []}],
+        init=f"localStorage.setItem('byeoljari.v1',{json.dumps(json.dumps(long, ensure_ascii=False))});")
+    out = next(m['content'] for m in sent[2]['messages'] if m['role'] == 'tool')
+    assert '쿼리로 데이터를' in out and '가' * 60 not in out and '나' * 120 not in out and not errs, out
+    pg.close()
+    print('ok  search results send the text around the word')
+
     # goal areas: AI drafts same-meaning words once, the viewer edits them, matching stays word-based
     pg, sent, errs = run(b, GOOD)
     area = lambda name: next(t for t in pg.locator('#goal-results .gap-row').all_inner_texts() if name in t)
