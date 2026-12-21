@@ -1928,10 +1928,15 @@ function synOf(area){
   const s = state.goal.syn?.[area], seen = new Set([norm(area)]);
   return (Array.isArray(s) ? s.filter(w => typeof w === 'string') : dictWords(area)).filter(w => !seen.has(norm(w)) && seen.add(norm(w)));
 }
+// 어느 분야에나 붙는 말은 영역 이름을 나눠 볼 때 빼요 ('축제 전문가' → '축제')
+const AREA_GENERIC = new Set(['전문가', '능력', '역량', '경험', '지식', '기술', '스킬', '활용', '관련', '분야']);
 function areaMatches(area, e){
-  const words = uniq([area, ...synOf(area)].map(norm)).filter(Boolean);
   const tags = e.tags.map(norm), title = norm(e.title), text = norm([e.body, ...Object.values(e.guide || {})].join(' '));
-  return words.some(w => tags.includes(w) || (w.length >= 2 && (tags.some(t => t.includes(w)) || title.includes(w) || text.includes(w))));
+  const has = w => tags.includes(w) || (w.length >= 2 && (tags.some(t => t.includes(w)) || title.includes(w) || text.includes(w)));
+  if (uniq([area, ...synOf(area)].map(norm)).filter(Boolean).some(has)) return true;
+  // 여러 낱말로 된 영역은 남은 낱말이 모두 들어 있어도 이어져요. 하나만 있으면 너무 넓게 걸려서 모두를 봐요.
+  const parts = uniq(String(area).split(/[\s,/·]+/).map(norm).filter(w => w && !AREA_GENERIC.has(w)));
+  return parts.length > 1 || (parts.length === 1 && parts[0] !== norm(area)) ? parts.every(has) : false;
 }
 const synPending = new Set(), synFailed = new Set();   // areas being asked right now / that failed this visit (no retry loop)
 // areas from before this feature (or added without AI) get their words one at a time: each finished draft re-renders, which asks for the next.
