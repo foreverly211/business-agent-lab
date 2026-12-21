@@ -25,5 +25,13 @@ with sync_playwright() as p:
         row = next(r for r in rows if area in r[1] and not (area == '전문가' and '축제' in r[1]))
         assert row[0] == pill, (area, row)
         assert all(t in row[2] for t in titles), (area, row)
+    # 관측 예정 별도 같은 방식: '축제 전문가' 별은 '축제 아카데미'를 기록하면 채워져요
+    pg.evaluate("v=>{const s=JSON.parse(localStorage.getItem('byeoljari.v1'));s.virtuals=[{id:'v1',label:v,links:[],createdAt:'2026-12-01'}];localStorage.setItem('byeoljari.v1',JSON.stringify(s));}", '축제 전문가')
+    pg.reload(); pg.wait_for_timeout(800)
+    pg.click('[data-new-record]'); pg.wait_for_selector('#ed-title')
+    pg.fill('#ed-title', '축제 아카데미 2기'); pg.fill('#ed-body', '축제를 준비했다'); pg.click('#ed-save'); pg.wait_for_timeout(400)
+    v = pg.evaluate("JSON.parse(localStorage.getItem('byeoljari.v1')).virtuals[0]")
+    assert v.get('realizedAt'), v
+    print('ok: 관측 예정 별도 뜻 있는 낱말로 채워져요 (축제 전문가 ← 축제 아카데미 2기)')
     assert not errs, errs
     print('ok: 여러 낱말 영역은 뜻 있는 낱말로 기록을 찾아요 (축제 전문가 → 축제 아카데미)')

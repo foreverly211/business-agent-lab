@@ -70,6 +70,10 @@ with sync_playwright() as p:
     assert '학회 실습' in str(r[0]) and '물류 공모전' in str(r[1]) and '밴드' not in str(r), r
     assert len(sent) == 7 and '다음에 해 볼' in sent[6]['messages'][0]['content'] and sent[3]['messages'][-1]['role'] == 'tool', 'tool result was not returned to the model'
     assert [t['function']['name'] for t in sent[1]['tools']] == ['search_experiences', 'list_tags']
+    # 모델 칸이 비어 있으면 에이전트 호출은 Nemotron 3 Ultra부터, 한 번에 끝나는 호출(요구 역량 뽑기, 제안)은 더 빠른 모델부터
+    assert all(x['models'][0].startswith('nvidia/nemotron-3-ultra') for x in sent if 'tools' in x), [x.get('models') for x in sent]
+    assert all(x['models'][0].startswith('nvidia/nemotron-3.5-super') for x in sent if 'tools' not in x), [x.get('models') for x in sent]
+    print('ok  the agent uses the accurate model, one-shot calls use the faster one')
     tags = json.loads(sent[2]['messages'][-1]['content'])['tags']                  # list_tags: names and counts only, no record text
     assert {'name': '시각화', 'count': 1} in tags and '배송' not in sent[2]['messages'][-1]['content'], tags
     assert '태그 목록을 봤어요' in pg.text_content('#goal-check details')

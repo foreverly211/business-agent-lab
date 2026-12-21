@@ -528,7 +528,10 @@ function webSpeech(){
 }
 /* AI for classification: the viewer's own OpenRouter key first (kept only in this browser), else Claude inside claude.ai */
 const orKey = () => recall('orKey') || '';
-const orModel = () => recall('orModel') || 'openrouter/free';
+// 모델 칸이 비어 있으면: 공고 비교 에이전트는 가장 정확한 모델, 한 번에 끝나는 기능은 더 빠른 모델. 앞 모델이 바쁘면 다음으로 넘어가요.
+const OR_AGENT = ['nvidia/nemotron-3-ultra-550b-a55b:free', 'nvidia/nemotron-3.5-super-vl:free', 'z-ai/glm-5.3:free'];
+const OR_QUICK = ['nvidia/nemotron-3.5-super-vl:free', 'z-ai/glm-5.3:free', 'openrouter/free'];
+const orModels = agent => recall('orModel') ? { model: recall('orModel') } : { models: agent ? OR_AGENT : OR_QUICK };
 // keep only marks whose quote really is in the text (exact, then case-insensitive), not overlapping, and not a spacing/punctuation-only change
 const bareWords = s => s.replace(/[\s.,!?·…~'"“”‘’()\-]/g, '');
 function locateQuote(text, quote, taken){
@@ -552,12 +555,12 @@ function checkMarks(data, text){
 }
 const aiReady = () => !!orKey() || !!aiSample;
 const aiErrorText = (e, other) => ({ rate_limited: 'AI 요청이 많아요. 잠시 뒤에 다시 눌러 주세요.', bad_key: 'OpenRouter API 키가 맞지 않아요. 내 정보 → AI 연결에서 확인해 주세요.', bad_model: '이 모델을 쓸 수 없어요. 내 정보 → AI 연결에서 모델 이름을 확인해 주세요.', network: 'AI에 연결하지 못했어요. 인터넷 연결을 확인해 주세요.' }[e?.code] || other);
-async function orChat(body){
+async function orChat(body, agent){
   let r;
   try {
     r = await fetch('https://openrouter.ai/api/v1/chat/completions', { method: 'POST', signal: AbortSignal.timeout(120000),
       headers: { 'Authorization': 'Bearer ' + orKey(), 'Content-Type': 'application/json', 'X-Title': 'MYkrokosmos' },
-      body: JSON.stringify({ model: orModel(), ...body }) });
+      body: JSON.stringify({ ...orModels(agent), ...body }) });
   } catch { throw { code: 'network' }; }
   if (!r.ok) throw { code: r.status === 401 ? 'bad_key' : r.status === 429 ? 'rate_limited' : r.status === 404 || r.status === 400 ? 'bad_model' : 'upstream' };
   return (await r.json())?.choices?.[0]?.message || {};
@@ -583,7 +586,7 @@ async function askAgent(prompt, tools){
       const messages = [{ role: 'user', content: prompt }];
       const specs = tools.map(t => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.inputSchema } }));
       for (let round = 0; round < AGENT_ROUNDS; round++) {
-        const msg = await orChat({ messages, tools: specs });
+        const msg = await orChat({ messages, tools: specs }, true);
         if (!msg.tool_calls?.length) return parseAnswer(msg.content);
         messages.push({ role: 'assistant', content: msg.content || '', tool_calls: msg.tool_calls });
         for (const c of msg.tool_calls) {
@@ -713,8 +716,10 @@ function catsForExp(e){
 }
 const score = e => (e.importance + e.growth) / 2;
 function labelMatches(label, e){
-  const n = norm(label);
-  return e.tags.some(t => norm(t) === n) || (n.length >= 2 && norm(e.title).includes(n));
+  const n = norm(label), tags = e.tags.map(norm), title = norm(e.title);
+  if (tags.includes(n) || (n.length >= 2 && title.includes(n))) return true;
+  const parts = areaParts(label);   // '축제 전문가' → '축제': 남은 낱말이 모두 태그나 제목에 있으면 채워져요
+  return parts.length > 1 || (parts.length === 1 && parts[0] !== n) ? parts.every(w => tags.includes(w) || (w.length >= 2 && (tags.some(t => t.includes(w)) || title.includes(w)))) : false;
 }
 function semOf(d){
   const y = +d.slice(0,4), m = +d.slice(5,7), yy = String(y).slice(2), py = String(y-1).slice(2);
@@ -1930,12 +1935,13 @@ function synOf(area){
 }
 // 어느 분야에나 붙는 말은 영역 이름을 나눠 볼 때 빼요 ('축제 전문가' → '축제')
 const AREA_GENERIC = new Set(['전문가', '능력', '역량', '경험', '지식', '기술', '스킬', '활용', '관련', '분야']);
+const areaParts = area => uniq(String(area).split(/[\s,/·]+/).map(norm).filter(w => w && !AREA_GENERIC.has(w)));
 function areaMatches(area, e){
   const tags = e.tags.map(norm), title = norm(e.title), text = norm([e.body, ...Object.values(e.guide || {})].join(' '));
   const has = w => tags.includes(w) || (w.length >= 2 && (tags.some(t => t.includes(w)) || title.includes(w) || text.includes(w)));
   if (uniq([area, ...synOf(area)].map(norm)).filter(Boolean).some(has)) return true;
   // 여러 낱말로 된 영역은 남은 낱말이 모두 들어 있어도 이어져요. 하나만 있으면 너무 넓게 걸려서 모두를 봐요.
-  const parts = uniq(String(area).split(/[\s,/·]+/).map(norm).filter(w => w && !AREA_GENERIC.has(w)));
+  const parts = areaParts(area);
   return parts.length > 1 || (parts.length === 1 && parts[0] !== norm(area)) ? parts.every(has) : false;
 }
 const synPending = new Set(), synFailed = new Set();   // areas being asked right now / that failed this visit (no retry loop)
@@ -2388,14 +2394,14 @@ function renderMe(){
       <div class="map-wrap" style="margin-top:12px"><table class="map-table"><tbody>${tags.map(t => { const on = catsForTag(t.name); const ov = Array.isArray(state.tagCats[t.name]);
         return `<tr><td>${esc(t.name)}</td><td><div class="chips">${state.categories.map(c => `<button class="chip ${on.includes(c.id) ? 'on' : ''}" data-map-tag="${esc(t.name)}" data-map-cat="${c.id}">${esc(c.name)}</button>`).join('')}${ov ? `<button class="link" data-map-auto="${esc(t.name)}" style="font-size:13px">자동으로 되돌리기</button>` : ''}</div></td></tr>`; }).join('')}</tbody></table></div></div>` : ''}
     <div class="tile" style="display:flex;flex-direction:column;gap:12px"><h2>AI 연결</h2>
-      <p class="sub">OpenRouter API 키를 넣으면 기록 화면의 ‘AI로 분류하기’가 이 키로 동작해요. 키는 이 브라우저에만 저장되고 어디에도 올라가지 않아요. 여러 사람이 쓰는 컴퓨터라면 다 쓴 뒤 키를 지워 주세요.</p>
+      <p class="sub">OpenRouter API 키를 넣으면 태그 추천, 받아쓰기 확인, 공고 비교, 경험 제안, 분석 코멘트가 이 키로 동작해요. 키는 이 브라우저에만 저장되고 어디에도 올라가지 않아요. 여러 사람이 쓰는 컴퓨터라면 다 쓴 뒤 키를 지워 주세요.</p>
       <div class="set-row">
         <label>OpenRouter API 키<input class="input" id="me-or-key" type="password" autocomplete="off" placeholder="sk-or-..." value="${esc(orKey())}"></label>
-        <label>모델<input class="input" id="me-or-model" placeholder="openrouter/free" value="${esc(recall('orModel') || '')}"></label>
+        <label>모델<input class="input" id="me-or-model" placeholder="비워 두면 자동으로 골라요" value="${esc(recall('orModel') || '')}"></label>
         <button class="btn btn-primary btn-sm" id="me-or-save">저장</button>
         ${orKey() ? '<button class="btn btn-danger btn-sm" id="me-or-del">키 지우기</button>' : ''}
       </div>
-      <span class="field-hint">${orKey() ? '키가 저장되어 있어요.' : '키가 없으면 claude.ai 안에서는 Claude가, 밖에서는 키워드 사전이 대신 추천해요.'} 모델을 비워 두면 무료 모델(openrouter/free)을 써요. 키는 openrouter.ai/keys에서 만들 수 있어요.</span>
+      <span class="field-hint">${orKey() ? '키가 저장되어 있어요.' : '키가 없으면 claude.ai 안에서는 Claude가, 밖에서는 키워드 사전이 대신 추천해요.'} 모델을 비워 두면 공고 비교는 정확한 Nemotron 3 Ultra를, 나머지는 더 빠른 Nemotron 3.5 Super를 무료로 써요. 모델이 바쁘면 다른 무료 모델로 넘어가요. 키는 openrouter.ai/keys에서 만들 수 있어요.</span>
     </div>
     <div class="grid-2">
       <div class="tile" style="display:flex;flex-direction:column;gap:12px"><h2>백업</h2>
