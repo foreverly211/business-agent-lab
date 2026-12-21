@@ -2438,9 +2438,23 @@ function renderMe(){
 }
 function applyProfile(name, m1, m2){
   const p = state.profile; p.name = name;
-  const old = p.majors.map(m => m.name);
-  p.majors = [m1 && { name: m1, role: '주전공' }, m2 && { name: m2, role: '이중전공' }].filter(Boolean);
-  for (const m of p.majors) if (!old.includes(m.name) && !state.categories.some(c => c.group === m.name)) state.categories.push({ id: uid(), name: m.name, group: m.name, keywords: hintKeywords(m.name) });
+  const old = p.majors.map(m => m.name), was = role => p.majors.find(m => m.role === role)?.name;
+  const next = [m1 && { name: m1, role: '주전공' }, m2 && { name: m2, role: '이중전공' }].filter(Boolean), now = next.map(m => m.name);
+  for (const m of next) {
+    if (state.categories.some(c => c.group === m.name)) continue;
+    const prev = was(m.role);
+    // 전공 이름을 고치면 그 전공의 분야를 새 이름으로 옮겨요. id가 그대로라 기록과 태그 연결도 남아요.
+    if (prev && !now.includes(prev) && state.categories.some(c => c.group === prev)) {
+      const drop = hintKeywords(prev);
+      for (const c of state.categories) if (c.group === prev) {
+        if (c.name === prev) { c.name = m.name; c.keywords = uniq(c.keywords.filter(k => !drop.includes(k)).concat(hintKeywords(m.name))); }
+        c.group = m.name;
+      }
+    } else state.categories.push({ id: uid(), name: m.name, group: m.name, keywords: hintKeywords(m.name) });
+  }
+  // 지운 전공의 분야도 함께 지워요. 직접 추가한 분야는 그대로예요.
+  state.categories = state.categories.filter(c => !old.includes(c.group) || now.includes(c.group));
+  p.majors = next;
 }
 function openSplit(c){
   const layer = openModal(`
