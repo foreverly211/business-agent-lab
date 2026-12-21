@@ -531,7 +531,7 @@ const orKey = () => recall('orKey') || '';
 // 모델 칸이 비어 있으면: 공고 비교 에이전트는 가장 정확한 모델, 한 번에 끝나는 기능은 더 빠른 모델. 앞 모델이 바쁘면 다음으로 넘어가요.
 const OR_AGENT = ['nvidia/nemotron-3-ultra-550b-a55b:free', 'nvidia/nemotron-3.5-super-vl:free', 'z-ai/glm-5.3:free'];
 const OR_QUICK = ['nvidia/nemotron-3.5-super-vl:free', 'z-ai/glm-5.3:free', 'openrouter/free'];
-const orModels = agent => recall('orModel') ? { model: recall('orModel') } : { models: agent ? OR_AGENT : OR_QUICK };
+const orModels = agent => ({ models: agent ? OR_AGENT : OR_QUICK });
 // keep only marks whose quote really is in the text (exact, then case-insensitive), not overlapping, and not a spacing/punctuation-only change
 const bareWords = s => s.replace(/[\s.,!?·…~'"“”‘’()\-]/g, '');
 function locateQuote(text, quote, taken){
@@ -2397,11 +2397,10 @@ function renderMe(){
       <p class="sub">OpenRouter API 키를 넣으면 태그 추천, 받아쓰기 확인, 공고 비교, 경험 제안, 분석 코멘트가 이 키로 동작해요. 키는 이 브라우저에만 저장되고 어디에도 올라가지 않아요. 여러 사람이 쓰는 컴퓨터라면 다 쓴 뒤 키를 지워 주세요.</p>
       <div class="set-row">
         <label>OpenRouter API 키<input class="input" id="me-or-key" type="password" autocomplete="off" placeholder="sk-or-..." value="${esc(orKey())}"></label>
-        <label>모델<input class="input" id="me-or-model" placeholder="비워 두면 자동으로 골라요" value="${esc(recall('orModel') || '')}"></label>
         <button class="btn btn-primary btn-sm" id="me-or-save">저장</button>
         ${orKey() ? '<button class="btn btn-danger btn-sm" id="me-or-del">키 지우기</button>' : ''}
       </div>
-      <span class="field-hint">${orKey() ? '키가 저장되어 있어요.' : '키가 없으면 claude.ai 안에서는 Claude가, 밖에서는 키워드 사전이 대신 추천해요.'} 모델을 비워 두면 공고 비교는 정확한 Nemotron 3 Ultra를, 나머지는 더 빠른 Nemotron 3.5 Super를 무료로 써요. 모델이 바쁘면 다른 무료 모델로 넘어가요. 키는 openrouter.ai/keys에서 만들 수 있어요.</span>
+      <span class="field-hint">${orKey() ? '키가 저장되어 있어요.' : '키가 없으면 claude.ai 안에서는 Claude가, 밖에서는 키워드 사전이 대신 추천해요.'} 공고 비교는 정확한 Nemotron 3 Ultra를, 나머지는 더 빠른 Nemotron 3.5 Super를 무료로 써요. 모델이 바쁘면 다른 무료 모델로 넘어가요. 키는 openrouter.ai/keys에서 만들 수 있어요.</span>
     </div>
     <div class="grid-2">
       <div class="tile" style="display:flex;flex-direction:column;gap:12px"><h2>백업</h2>
@@ -2419,8 +2418,8 @@ function renderMe(){
     if (commit(() => applyProfile(name, m1, m2))) { toast('저장했어요.'); renderMe(); }
   };
   $('#me-or-save').onclick = () => {
-    const k = $('#me-or-key').value.trim(), m = $('#me-or-model').value.trim();
-    try { k ? localStorage.setItem('byeoljari.ui.orKey', k) : localStorage.removeItem('byeoljari.ui.orKey'); m ? localStorage.setItem('byeoljari.ui.orModel', m) : localStorage.removeItem('byeoljari.ui.orModel'); } catch {}
+    const k = $('#me-or-key').value.trim();
+    try { k ? localStorage.setItem('byeoljari.ui.orKey', k) : localStorage.removeItem('byeoljari.ui.orKey'); localStorage.removeItem('byeoljari.ui.orModel'); } catch {}
     toast(k ? 'AI 연결을 저장했어요.' : 'API 키를 지웠어요.'); renderMe();
   };
   const del = $('#me-or-del'); if (del) del.onclick = () => { try { localStorage.removeItem('byeoljari.ui.orKey'); } catch {} toast('API 키를 지웠어요.'); renderMe(); };

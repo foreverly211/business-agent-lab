@@ -49,7 +49,7 @@ def run(b, script, key=True, status=200, init='', after=None):
         msg = {'role': 'assistant', 'content': None, 'tool_calls': [{'id': f'c{len(sent)}', 'type': 'function', 'function': {'name': call[0], 'arguments': json.dumps(call[1])}}]} if call else {'role': 'assistant', 'content': json.dumps(a, ensure_ascii=False)}
         route.fulfill(status=200, content_type='application/json', headers=cors, body=json.dumps({'choices': [{'message': msg}]}))
     pg.route('https://openrouter.ai/**', handle)
-    pg.add_init_script(init + f"if(!localStorage.getItem('byeoljari.v1'))localStorage.setItem('byeoljari.v1',{json.dumps(json.dumps(STATE))});" + ("localStorage.setItem('byeoljari.ui.orKey','sk-or-test');" if key else ''))
+    pg.add_init_script(init + f"if(!localStorage.getItem('byeoljari.v1'))localStorage.setItem('byeoljari.v1',{json.dumps(json.dumps(STATE))});" + ("localStorage.setItem('byeoljari.ui.orKey','sk-or-test');localStorage.setItem('byeoljari.ui.orModel','openrouter/free');" if key else ''))
     pg.goto(APP); pg.wait_for_timeout(800)
     pg.click('[data-go=goal]'); pg.fill('#gc-text', POSTING)
     pg.fill('#goal-area-in', '통계'); pg.click('#goal-area-add')          # re-renders the view
